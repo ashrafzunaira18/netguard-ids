@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetGuard IDS — Source-to-Destination Monitor</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="shield-icon">NG</div>
+      <div>
+        <h1>NetGuard IDS</h1>
+        <p class="subtitle">Real-Time Source &rarr; Destination Intrusion Detection</p>
+      </div>
+    </div>
+    <div class="controls">
+      <span id="ws-status" class="pill pill-offline">WS: Connecting</span>
+      <button id="btn-os-monitor" class="btn btn-toggle" title="Toggle OS Socket Monitor">
+        OS Monitor: <span id="os-monitor-state">...</span>
+      </button>
+      <button id="btn-sim-bg" class="btn btn-toggle" title="Toggle Background Traffic Simulator">
+        Sim Traffic: <span id="sim-bg-state">...</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- KPI Cards -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Total Flows</span>
+        <span id="kpi-total-flows" class="kpi-value">0</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Active Src &rarr; Dst Pairs</span>
+        <span id="kpi-active-pairs" class="kpi-value">0</span>
+      </div>
+      <div class="kpi-card kpi-alert">
+        <span class="kpi-label">Open Alerts</span>
+        <span id="kpi-open-alerts" class="kpi-value">0</span>
+        <span id="kpi-alert-breakdown" class="kpi-sub">0 critical / 0 high</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Flagged Flows</span>
+        <span id="kpi-flagged-flows" class="kpi-value">0</span>
+      </div>
+    </section>
+
+    <!-- Flow Map + Attack Simulator -->
+    <section class="mid-grid">
+      <div class="panel flow-map-panel">
+        <div class="panel-header">
+          <h2>Source &rarr; Destination Flow Map</h2>
+          <span class="panel-hint">Top active pairs (cyan = normal, red = alerted)</span>
+        </div>
+        <div class="svg-wrap">
+          <svg id="flow-map-svg" viewBox="0 0 760 300" preserveAspectRatio="xMidYMid meet"></svg>
+        </div>
+      </div>
+
+      <div class="panel simulator-panel">
+        <div class="panel-header">
+          <h2>Attack Simulator</h2>
+          <span class="panel-hint">Test IDS detectors on demand</span>
+        </div>
+        <div class="sim-buttons">
+          <button class="btn btn-danger" data-scenario="vertical_port_scan">
+            Vertical Port Scan
+            <small>1 src &rarr; 15 ports on target</small>
+          </button>
+          <button class="btn btn-danger" data-scenario="horizontal_port_scan">
+            Horizontal Port Scan
+            <small>1 src &rarr; port 22 across subnet</small>
+          </button>
+          <button class="btn btn-danger" data-scenario="traffic_flood">
+            Traffic Flood (DoS)
+            <small>42 high-rate flows to target</small>
+          </button>
+          <button class="btn btn-danger" data-scenario="brute_force">
+            SSH Brute Force
+            <small>10 rapid auth attempts to :22</small>
+          </button>
+          <button class="btn btn-warning" data-scenario="signature_hit">
+            Signature Hits
+            <small>C2 IP, port 4444 &amp; SQLi payload</small>
+          </button>
+        </div>
+        <div id="sim-feedback" class="sim-feedback"></div>
+      </div>
+    </section>
+
+    <!-- Tabs: Flows / Alerts / Rules -->
+    <section class="panel main-tabs-panel">
+      <div class="tabs-bar">
+        <div class="tabs">
+          <button class="tab active" data-tab="flows">Live Source &rarr; Destination Flows</button>
+          <button class="tab" data-tab="alerts">Intrusion Alerts <span id="tab-alert-badge" class="badge">0</span></button>
+          <button class="tab" data-tab="rules">Signature Rules</button>
+        </div>
+      </div>
+
+      <!-- Flows Tab -->
+      <div id="tab-flows" class="tab-content active">
+        <div class="filters">
+          <input id="filter-src" type="text" placeholder="Filter Source IP..." />
+          <input id="filter-dst" type="text" placeholder="Filter Destination IP..." />
+          <input id="filter-port" type="number" placeholder="Port..." min="0" max="65535" />
+          <select id="filter-proto">
+            <option value="">All Protocols</option>
+            <option value="TCP">TCP</option>
+            <option value="UDP">UDP</option>
+          </select>
+          <label class="checkbox-label">
+            <input id="filter-flagged" type="checkbox" /> Flagged only
+          </label>
+          <button id="btn-apply-flow-filter" class="btn btn-secondary">Apply</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Source</th>
+                <th></th>
+                <th>Destination</th>
+                <th>Proto</th>
+                <th>State</th>
+                <th>Process</th>
+                <th>Pkts</th>
+                <th>Collector</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="flows-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Alerts Tab -->
+      <div id="tab-alerts" class="tab-content">
+        <div class="filters">
+          <select id="filter-alert-sev">
+            <option value="">All Severities</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+          <select id="filter-alert-status">
+            <option value="">All Statuses</option>
+            <option value="open">Open</option>
+            <option value="acknowledged">Acknowledged</option>
+            <option value="resolved">Resolved</option>
+          </select>
+          <button id="btn-refresh-alerts" class="btn btn-secondary">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Severity</th>
+                <th>Detector</th>
+                <th>Source &rarr; Destination</th>
+                <th>Summary</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="alerts-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Rules Tab -->
+      <div id="tab-rules" class="tab-content">
+        <form id="rule-form" class="rule-form">
+          <input id="rule-name" type="text" placeholder="Rule Name (e.g. Block Miner Pool)" required />
+          <select id="rule-severity">
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+          <input id="rule-ips" type="text" placeholder="Blocked IPs/CIDRs (comma-separated)" />
+          <input id="rule-ports" type="text" placeholder="Risky Ports (e.g. 23,4444)" />
+          <input id="rule-patterns" type="text" placeholder="Payload Regex (comma-separated)" />
+          <button type="submit" class="btn btn-primary">Add Rule</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Severity</th>
+                <th>Blocked IPs</th>
+                <th>Risky Ports</th>
+                <th>Payload Patterns</th>
+                <th>Enabled</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="rules-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
