@@ -35,44 +35,45 @@ class RateFloodDetector:
         alerts: list[AlertEvent] = []
 
         with self._lock:
-            # 1. Traffic flood / DoS check per src -> dst pair
-            f_key = (flow.src_ip, flow.dst_ip)
-            f_buf = self._flood[f_key]
-            f_buf.append((now, flow.packet_count))
-            f_cutoff = now - self.config.flood_window_sec
-            while f_buf and f_buf[0][0] < f_cutoff:
-                f_buf.popleft()
+            # 1. Traffic flood / DoS check per src -> dst pair (ignore TCP reply/teardown packets)
+            if flow.state not in ("SYN_ACK", "RST_ACK", "RST", "FIN"):
+                f_key = (flow.src_ip, flow.dst_ip)
+                f_buf = self._flood[f_key]
+                f_buf.append((now, flow.packet_count))
+                f_cutoff = now - self.config.flood_window_sec
+                while f_buf and f_buf[0][0] < f_cutoff:
+                    f_buf.popleft()
 
-            total_events = len(f_buf)
-            total_packets = sum(p for _, p in f_buf)
-            if total_events >= self.config.flood_event_threshold:
-                cd_key = f"flood:{flow.src_ip}->{flow.dst_ip}"
-                if not self._in_cooldown(cd_key, now):
-                    self._cooldowns[cd_key] = now
-                    rate = total_events / max(self.config.flood_window_sec, 0.1)
-                    alerts.append(
-                        AlertEvent(
-                            timestamp=flow.timestamp,
-                            rule_id="det_traffic_flood",
-                            detector=DetectorType.FLOOD,
-                            severity=Severity.CRITICAL,
-                            src_ip=flow.src_ip,
-                            dst_ip=flow.dst_ip,
-                            dst_port=flow.dst_port,
-                            protocol=flow.protocol,
-                            summary=(
-                                f"Traffic flood detected: {flow.src_ip} -> {flow.dst_ip} "
-                                f"({total_events} flows / {total_packets} pkts in "
-                                f"{self.config.flood_window_sec:.0f}s, {rate:.1f} flows/s)"
-                            ),
-                            details={
-                                "flow_count": total_events,
-                                "packet_count": total_packets,
-                                "window_sec": self.config.flood_window_sec,
-                                "rate_per_sec": round(rate, 2),
-                            },
+                total_events = len(f_buf)
+                total_packets = sum(p for _, p in f_buf)
+                if total_events >= self.config.flood_event_threshold:
+                    cd_key = f"flood:{flow.src_ip}->{flow.dst_ip}"
+                    if not self._in_cooldown(cd_key, now):
+                        self._cooldowns[cd_key] = now
+                        rate = total_events / max(self.config.flood_window_sec, 0.1)
+                        alerts.append(
+                            AlertEvent(
+                                timestamp=flow.timestamp,
+                                rule_id="det_traffic_flood",
+                                detector=DetectorType.FLOOD,
+                                severity=Severity.CRITICAL,
+                                src_ip=flow.src_ip,
+                                dst_ip=flow.dst_ip,
+                                dst_port=flow.dst_port,
+                                protocol=flow.protocol,
+                                summary=(
+                                    f"Traffic flood detected: {flow.src_ip} -> {flow.dst_ip} "
+                                    f"({total_events} flows / {total_packets} pkts in "
+                                    f"{self.config.flood_window_sec:.0f}s, {rate:.1f} flows/s)"
+                                ),
+                                details={
+                                    "flow_count": total_events,
+                                    "packet_count": total_packets,
+                                    "window_sec": self.config.flood_window_sec,
+                                    "rate_per_sec": round(rate, 2),
+                                },
+                            )
                         )
-                    )
 
             # 2. Brute-force rate-limit check on sensitive auth/admin ports
             if (
