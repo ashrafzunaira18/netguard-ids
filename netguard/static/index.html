@@ -17,8 +17,15 @@
     </div>
     <div class="controls">
       <span id="ws-status" class="pill pill-offline">WS: Connecting</span>
+      <span id="ml-status" class="pill pill-offline">ML: Learning</span>
+      <button id="btn-ml-train" class="btn btn-secondary" title="Train Isolation Forest ML Model">
+        Train ML
+      </button>
       <button id="btn-os-monitor" class="btn btn-toggle" title="Toggle OS Socket Monitor">
         OS Monitor: <span id="os-monitor-state">...</span>
+      </button>
+      <button id="btn-sniffer" class="btn btn-toggle" title="Toggle Live Packet Sniffer (Npcap/libpcap)">
+        Packet Sniffer: <span id="sniffer-state">...</span>
       </button>
       <button id="btn-sim-bg" class="btn btn-toggle" title="Toggle Background Traffic Simulator">
         Sim Traffic: <span id="sim-bg-state">...</span>
@@ -87,6 +94,10 @@
             <small>C2 IP, port 4444 &amp; SQLi payload</small>
           </button>
         </div>
+        <form id="pcap-form" class="filters" style="margin-top: 12px; margin-bottom: 0;">
+          <input id="pcap-file" type="file" accept=".pcap,.pcapng,.cap" required style="flex: 1; min-width: 0;" />
+          <button type="submit" class="btn btn-primary">Replay PCAP</button>
+        </form>
         <div id="sim-feedback" class="sim-feedback"></div>
       </div>
     </section>
@@ -97,7 +108,9 @@
         <div class="tabs">
           <button class="tab active" data-tab="flows">Live Source &rarr; Destination Flows</button>
           <button class="tab" data-tab="alerts">Intrusion Alerts <span id="tab-alert-badge" class="badge">0</span></button>
+          <button class="tab" data-tab="launcher">Live Attack Launcher</button>
           <button class="tab" data-tab="rules">Signature Rules</button>
+          <button class="tab" data-tab="benchmark">Benchmark &amp; Logs</button>
         </div>
       </div>
 
@@ -174,6 +187,37 @@
         </div>
       </div>
 
+      <!-- Live Attack Launcher & Correlation Tab -->
+      <div id="tab-launcher" class="tab-content">
+        <form id="launcher-form" class="filters">
+          <input id="launch-target-ip" type="text" value="127.0.0.1" placeholder="Authorized Lab Target (127.0.0.1 or 172.28.0.x)" required />
+          <input id="launch-target-port" type="number" value="8001" min="1" max="65535" placeholder="Port" required style="width:95px;" />
+          <select id="launch-attack-type">
+            <option value="vertical_port_scan">Vertical Port Scan (15 real TCP probes)</option>
+            <option value="traffic_flood">Traffic Flood (45 rapid TCP packets)</option>
+            <option value="ssh_brute_force">SSH Brute Force (10 rapid :22 probes)</option>
+            <option value="sqli_payload">SQLi Payload (Real HTTP UNION SELECT)</option>
+            <option value="risky_port_probe">Risky Port Probe (:23 &amp; :4444)</option>
+          </select>
+          <button type="submit" class="btn btn-danger">Launch Real Attack</button>
+          <span id="launch-feedback" class="panel-hint">Sends real packets over the wire; Npcap/libpcap sniffer captures &amp; detects them.</span>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Attack Type</th>
+                <th>Target</th>
+                <th>Pkts Sent / Captured</th>
+                <th>Triggered Rules &amp; Alerts</th>
+              </tr>
+            </thead>
+            <tbody id="launcher-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Rules Tab -->
       <div id="tab-rules" class="tab-content">
         <form id="rule-form" class="rule-form">
@@ -203,6 +247,45 @@
               </tr>
             </thead>
             <tbody id="rules-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Benchmark & External Logs Tab -->
+      <div id="tab-benchmark" class="tab-content">
+        <div class="filters" style="justify-content: space-between;">
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <button id="btn-run-benchmark" class="btn btn-primary">Run IDS Benchmark (Precision / Recall / F1)</button>
+            <span id="bench-summary" class="panel-hint">Click to evaluate all detectors against labeled baseline &amp; attack scenarios.</span>
+          </div>
+          <form id="log-ingest-form" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <select id="log-source">
+              <option value="suricata">Suricata (eve.json)</option>
+              <option value="zeek">Zeek (notice.log)</option>
+            </select>
+            <input id="log-file" type="file" accept=".json,.log,.txt" required />
+            <button type="submit" class="btn btn-secondary">Ingest Logs</button>
+          </form>
+        </div>
+        <div id="bench-kpis" class="kpi-grid" style="margin-bottom: 12px; display: none;">
+          <div class="kpi-card"><span class="kpi-label">Precision</span><span id="b-prec" class="kpi-value">-</span></div>
+          <div class="kpi-card"><span class="kpi-label">Recall</span><span id="b-rec" class="kpi-value">-</span></div>
+          <div class="kpi-card"><span class="kpi-label">F1 Score</span><span id="b-f1" class="kpi-value">-</span></div>
+          <div class="kpi-card"><span class="kpi-label">Avg Latency</span><span id="b-lat" class="kpi-value">-</span></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Scenario</th>
+                <th>Expected</th>
+                <th>Flows Sent</th>
+                <th>Alerts Triggered</th>
+                <th>Passed</th>
+                <th>Latency (ms)</th>
+              </tr>
+            </thead>
+            <tbody id="bench-tbody"></tbody>
           </table>
         </div>
       </div>

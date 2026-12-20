@@ -75,7 +75,10 @@ class RateFloodDetector:
                     )
 
             # 2. Brute-force rate-limit check on sensitive auth/admin ports
-            if flow.dst_port in self.config.brute_force_ports:
+            if (
+                flow.dst_port in self.config.brute_force_ports
+                and flow.state not in ("SYN_ACK", "RST_ACK", "RST", "FIN")
+            ):
                 b_key = (flow.src_ip, flow.dst_ip, flow.dst_port)
                 b_buf = self._brute[b_key]
                 b_buf.append(now)

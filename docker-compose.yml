@@ -1,0 +1,53 @@
+services:
+  ids:
+    build: .
+    container_name: netguard-ids
+    ports:
+      - "8000:8000"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ./lab:/app/lab:ro
+    networks:
+      ids_lab:
+        ipv4_address: 172.28.0.10
+
+  victim-web:
+    image: vulnerables/web-dvwa:latest
+    container_name: netguard-victim-web
+    networks:
+      ids_lab:
+        ipv4_address: 172.28.0.20
+
+  victim-ssh:
+    image: lscr.io/linuxserver/openssh-server:latest
+    container_name: netguard-victim-ssh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - PASSWORD_ACCESS=true
+      - USER_NAME=labuser
+      - USER_PASSWORD=labpass
+    networks:
+      ids_lab:
+        ipv4_address: 172.28.0.21
+
+  attacker:
+    build:
+      context: .
+      dockerfile: Dockerfile.attacker
+    container_name: netguard-attacker
+    volumes:
+      - ./lab:/lab:ro
+    networks:
+      ids_lab:
+        ipv4_address: 172.28.0.30
+
+networks:
+  ids_lab:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

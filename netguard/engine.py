@@ -6,7 +6,13 @@ import asyncio
 import threading
 from typing import Any, Callable, Optional
 
-from netguard.detectors import PortScanDetector, RateFloodDetector, SignatureDetector
+from netguard.detectors import (
+    AlertCorrelator,
+    AnomalyDetector,
+    PortScanDetector,
+    RateFloodDetector,
+    SignatureDetector,
+)
 from netguard.models import AlertEvent, DetectorConfig, FlowEvent
 from netguard.storage import Storage
 
@@ -26,6 +32,8 @@ class DetectionEngine:
         self.signatures = SignatureDetector(
             rules_provider=lambda: self.storage.list_rules(enabled_only=True)
         )
+        self.anomaly = AnomalyDetector(self.config)
+        self.correlator = AlertCorrelator(self.config)
 
         self._sub_lock = threading.Lock()
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
@@ -81,7 +89,13 @@ class DetectionEngine:
         alerts.extend(self.rate_flood.inspect(flow))
         alerts.extend(self.signatures.inspect(flow))
 
+        if self.anomaly.is_trained:
+            alerts.extend(self.anomaly.inspect(flow))
+        elif not alerts:
+            self.anomaly.observe_baseline(flow)
+
         if alerts:
+            alerts.extend(self.correlator.correlate(alerts))
             flow.flagged = True
 
         self.storage.save_flow(flow)

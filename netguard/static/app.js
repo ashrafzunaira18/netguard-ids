@@ -3,6 +3,7 @@ const state = {
   alerts: [],
   rules: [],
   osMonitorRunning: false,
+  snifferRunning: false,
   simRunning: false,
 };
 
@@ -47,9 +48,22 @@ async function refreshStats() {
   $("kpi-alert-breakdown").textContent = `${sev.critical || 0} critical / ${sev.high || 0} high`;
 
   state.osMonitorRunning = data.os_monitor_running;
+  state.snifferRunning = Boolean(data.sniffer_running);
   state.simRunning = data.simulator_running;
   $("os-monitor-state").textContent = state.osMonitorRunning ? "ON" : "OFF";
+  $("sniffer-state").textContent = state.snifferRunning ? "ON" : "OFF";
   $("sim-bg-state").textContent = state.simRunning ? "ON" : "OFF";
+
+  if (data.ml_status) {
+    const mlPill = $("ml-status");
+    if (data.ml_status.trained) {
+      mlPill.textContent = `ML: Ready (${data.ml_status.training_samples})`;
+      mlPill.className = "pill pill-online";
+    } else {
+      mlPill.textContent = `ML: Learning (${data.ml_status.buffered_samples}/${data.ml_status.min_training_samples})`;
+      mlPill.className = "pill pill-offline";
+    }
+  }
 
   renderFlowMap(data.top_pairs || []);
 }
@@ -85,17 +99,19 @@ function renderFlowMap(pairs) {
   }
 
   // Source nodes
+  const trunc = (s) => (s.length > 22 ? s.slice(0, 19) + "..." : s);
+
   for (const [ip, y] of srcY.entries()) {
-    html += `<rect x="20" y="${y - 13}" width="165" height="26" rx="6" fill="#131b2c" stroke="#38bdf8" stroke-width="1.2" />`;
-    html += `<text x="102" y="${y + 4}" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-family="Consolas, monospace">${escapeHtml(ip)}</text>`;
+    html += `<rect x="20" y="${y - 13}" width="165" height="26" rx="6" fill="#131b2c" stroke="#38bdf8" stroke-width="1.2"><title>${escapeHtml(ip)}</title></rect>`;
+    html += `<text x="102" y="${y + 4}" text-anchor="middle" fill="#e6edf7" font-size="11" font-family="Consolas, monospace">${escapeHtml(trunc(ip))}<title>${escapeHtml(ip)}</title></text>`;
   }
 
   // Destination nodes
   for (const [ip, y] of dstY.entries()) {
     const hasFlagged = top.some((p) => p.dst_ip === ip && p.flagged_count > 0);
     const stroke = hasFlagged ? "#ef4444" : "#22c55e";
-    html += `<rect x="575" y="${y - 13}" width="165" height="26" rx="6" fill="#131b2c" stroke="${stroke}" stroke-width="1.2" />`;
-    html += `<text x="657" y="${y + 4}" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-family="Consolas, monospace">${escapeHtml(ip)}</text>`;
+    html += `<rect x="575" y="${y - 13}" width="165" height="26" rx="6" fill="#131b2c" stroke="${stroke}" stroke-width="1.2"><title>${escapeHtml(ip)}</title></rect>`;
+    html += `<text x="657" y="${y + 4}" text-anchor="middle" fill="#e6edf7" font-size="11" font-family="Consolas, monospace">${escapeHtml(trunc(ip))}<title>${escapeHtml(ip)}</title></text>`;
   }
 
   svg.innerHTML = html;
@@ -264,12 +280,34 @@ function setupEvents() {
     await refreshStats();
   });
 
+  $("btn-sniffer").addEventListener("click", async () => {
+    try {
+      await api("/api/sniffer/toggle", {
+        method: "POST",
+        body: JSON.stringify({ enabled: !state.snifferRunning }),
+      });
+      await refreshStats();
+    } catch (err) {
+      $("sim-feedback").textContent = err.message;
+    }
+  });
+
   $("btn-sim-bg").addEventListener("click", async () => {
     await api("/api/simulator/toggle", {
       method: "POST",
       body: JSON.stringify({ enabled: !state.simRunning }),
     });
     await refreshStats();
+  });
+
+  $("btn-ml-train").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/ml/train", { method: "POST" });
+      $("sim-feedback").textContent = `ML Isolation Forest trained on ${res.training_samples} normal flows.`;
+      await refreshStats();
+    } catch (err) {
+      $("sim-feedback").textContent = err.message;
+    }
   });
 
   document.querySelectorAll("[data-scenario]").forEach((btn) => {
@@ -283,6 +321,24 @@ function setupEvents() {
       $("sim-feedback").textContent = `${scenario}: sent ${res.flows_sent} flows, triggered ${res.alerts_triggered} alerts.`;
       await Promise.all([refreshStats(), refreshFlows(), refreshAlerts()]);
     });
+  });
+
+  $("pcap-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("pcap-file");
+    if (!input.files.length) return;
+    const formData = new FormData();
+    formData.append("file", input.files[0]);
+    $("sim-feedback").textContent = `Replaying ${input.files[0].name}...`;
+    const res = await fetch("/api/pcap/replay", { method: "POST", body: formData });
+    const data = await res.json();
+    if (!res.ok) {
+      $("sim-feedback").textContent = `PCAP error: ${data.detail || res.statusText}`;
+      return;
+    }
+    $("sim-feedback").textContent = `${data.filename}: ${data.packets_read} pkts, ${data.flows_processed} flows, ${data.alerts_triggered} alerts.`;
+    e.target.reset();
+    await Promise.all([refreshStats(), refreshFlows(), refreshAlerts()]);
   });
 
   $("btn-apply-flow-filter").addEventListener("click", refreshFlows);
@@ -305,11 +361,91 @@ function setupEvents() {
     e.target.reset();
     await refreshRules();
   });
+
+  $("btn-run-benchmark").addEventListener("click", async () => {
+    $("bench-summary").textContent = "Running benchmark...";
+    const res = await api("/api/benchmark", { method: "POST" });
+    $("bench-kpis").style.display = "grid";
+    $("b-prec").textContent = (res.precision * 100).toFixed(1) + "%";
+    $("b-rec").textContent = (res.recall * 100).toFixed(1) + "%";
+    $("b-f1").textContent = (res.f1_score * 100).toFixed(1) + "%";
+    $("b-lat").textContent = res.avg_flow_latency_ms.toFixed(2) + " ms";
+    $("bench-summary").textContent = `Evaluated ${res.total_flows} flows (TP=${res.true_positives}, FP=${res.false_positives}, TN=${res.true_negatives}, FN=${res.false_negatives}).`;
+
+    $("bench-tbody").innerHTML = res.scenarios
+      .map((s) => `<tr>
+        <td class="mono">${escapeHtml(s.scenario)}</td>
+        <td>${escapeHtml(s.expected)}</td>
+        <td class="mono">${s.flows_sent}</td>
+        <td class="mono">${s.alerts_triggered}</td>
+        <td><span class="tag ${s.detected ? "tag-ok" : "tag-critical"}">${s.detected ? "PASS" : "FAIL"}</span></td>
+        <td class="mono">${s.latency_ms} ms</td>
+      </tr>`)
+      .join("");
+  });
+
+  $("log-ingest-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = $("log-file");
+    if (!fileInput.files.length) return;
+    const formData = new FormData();
+    formData.append("source", $("log-source").value);
+    formData.append("file", fileInput.files[0]);
+    const res = await fetch("/api/logs/ingest", { method: "POST", body: formData });
+    const data = await res.json();
+    if (!res.ok) {
+      $("bench-summary").textContent = `Ingest error: ${data.detail || res.statusText}`;
+      return;
+    }
+    $("bench-summary").textContent = `Ingested ${data.alerts_ingested} alerts from ${data.filename} (${data.source}).`;
+    e.target.reset();
+    await Promise.all([refreshStats(), refreshAlerts()]);
+  });
+
+  $("launcher-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = {
+      attack_type: $("launch-attack-type").value,
+      target_ip: $("launch-target-ip").value.trim(),
+      target_port: Number($("launch-target-port").value) || 8001,
+    };
+    $("launch-feedback").textContent = `Launching ${body.attack_type} against ${body.target_ip}:${body.target_port}...`;
+    try {
+      const res = await api("/api/attacks/launch", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      $("launch-feedback").textContent = `${res.attack_type} -> ${res.target_ip}: sent ${res.packets_sent} pkts, captured ${res.captured_flows_count} flows, triggered ${res.alerts_triggered_count} real IDS alerts.`;
+      await Promise.all([refreshAttackHistory(), refreshStats(), refreshFlows(), refreshAlerts()]);
+    } catch (err) {
+      $("launch-feedback").textContent = `Blocked/Error: ${err.message}`;
+    }
+  });
+}
+
+async function refreshAttackHistory() {
+  const rows = await api("/api/attacks/history");
+  $("launcher-tbody").innerHTML = rows
+    .map((r) => {
+      const alertTags = r.triggered_alerts.length
+        ? r.triggered_alerts
+            .map((a) => `<div style="margin-bottom:3px;"><span class="tag tag-${escapeHtml(a.severity)}">${escapeHtml(a.severity)}</span> <span class="mono">${escapeHtml(a.rule_id)}</span> (${escapeHtml(a.detector)}): ${escapeHtml(a.src_ip)} &rarr; ${escapeHtml(a.dst_ip)}${a.dst_port ? ":" + a.dst_port : ""}</div>`)
+            .join("")
+        : `<span class="panel-hint">No alerts triggered (check sniffer status)</span>`;
+      return `<tr>
+        <td class="mono">${fmtTime(r.started_at)}</td>
+        <td class="mono">${escapeHtml(r.attack_type)}</td>
+        <td class="mono">${escapeHtml(r.target_ip)}:${r.target_port}</td>
+        <td class="mono">${r.packets_sent} sent / ${r.captured_flows_count} captured</td>
+        <td>${alertTags}</td>
+      </tr>`;
+    })
+    .join("");
 }
 
 async function init() {
   setupEvents();
-  await Promise.all([refreshStats(), refreshFlows(), refreshAlerts(), refreshRules()]);
+  await Promise.all([refreshStats(), refreshFlows(), refreshAlerts(), refreshRules(), refreshAttackHistory()]);
   connectWebSocket();
   setInterval(refreshStats, 5000);
 }

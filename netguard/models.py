@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
+import ipaddress
+import re
 from typing import Any, Optional
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def utc_now() -> datetime:
@@ -28,6 +30,7 @@ class Protocol(str, Enum):
 class SourceType(str, Enum):
     OS_MONITOR = "os_monitor"
     SIMULATOR = "simulator"
+    PCAP = "pcap"
 
 
 class Severity(str, Enum):
@@ -48,6 +51,10 @@ class DetectorType(str, Enum):
     FLOOD = "flood"
     BRUTE_FORCE = "brute_force"
     SIGNATURE = "signature"
+    ANOMALY = "anomaly"
+    CORRELATED = "correlated"
+    SURICATA = "suricata"
+    ZEEK = "zeek"
 
 
 class FlowEvent(BaseModel):
@@ -110,6 +117,51 @@ class SignatureRuleCreate(BaseModel):
     payload_patterns: list[str] = Field(default_factory=list)
     description: str = ""
 
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Rule name cannot be empty")
+        return cleaned
+
+    @field_validator("blocked_ips")
+    @classmethod
+    def _validate_ips(cls, ips: list[str]) -> list[str]:
+        for item in ips:
+            try:
+                if "/" in item:
+                    ipaddress.ip_network(item, strict=False)
+                else:
+                    ipaddress.ip_address(item)
+            except ValueError as exc:
+                raise ValueError(f"Invalid IP or CIDR: '{item}'") from exc
+        return ips
+
+    @field_validator("risky_ports")
+    @classmethod
+    def _validate_ports(cls, ports: list[int]) -> list[int]:
+        for p in ports:
+            if not (0 <= p <= 65535):
+                raise ValueError(f"Port out of range (0-65535): {p}")
+        return ports
+
+    @field_validator("payload_patterns")
+    @classmethod
+    def _validate_patterns(cls, patterns: list[str]) -> list[str]:
+        for pat in patterns:
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex pattern '{pat}': {exc}") from exc
+        return patterns
+
+    @model_validator(mode="after")
+    def _require_at_least_one_condition(self) -> "SignatureRuleCreate":
+        if not (self.blocked_ips or self.risky_ports or self.payload_patterns):
+            raise ValueError("Rule must specify at least one blocked IP, risky port, or payload pattern")
+        return self
+
 
 class SignatureRuleUpdate(BaseModel):
     enabled: Optional[bool] = None
@@ -139,3 +191,7 @@ class DetectorConfig(BaseModel):
         default_factory=lambda: [21, 22, 23, 445, 3306, 3389, 5432, 5900]
     )
     alert_cooldown_sec: float = 15.0
+    correlation_window_sec: float = 120.0
+    ml_anomaly_contamination: float = 0.05
+    ml_anomaly_score_threshold: float = -0.08
+    ml_min_training_samples: int = 30

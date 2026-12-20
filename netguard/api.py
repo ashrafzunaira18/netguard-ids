@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from netguard.collectors import OSConnectionMonitor, TrafficSimulator
+from netguard.benchmark import run_benchmark
+from netguard.collectors import (
+    LiveAttackLauncher,
+    LivePacketSniffer,
+    LogIngester,
+    OSConnectionMonitor,
+    PcapCollector,
+    TrafficSimulator,
+)
+from netguard.collectors.pcap_collector import has_libpcap
 from netguard.collectors.simulator import SCENARIOS
 from netguard.engine import DetectionEngine
 from netguard.models import (
@@ -33,6 +43,13 @@ class SimulatorTriggerRequest(BaseModel):
 
 class ToggleRequest(BaseModel):
     enabled: bool
+    iface: Optional[str] = None
+
+
+class AttackLaunchRequest(BaseModel):
+    attack_type: str
+    target_ip: str = "127.0.0.1"
+    target_port: int = 8001
 
 
 class AppState:
@@ -47,6 +64,8 @@ class AppState:
         self.engine = DetectionEngine(storage=self.storage, config=config)
         self.os_monitor = OSConnectionMonitor(engine=self.engine, poll_interval=2.0)
         self.simulator = TrafficSimulator(engine=self.engine, interval=1.5)
+        self.sniffer = LivePacketSniffer(engine=self.engine)
+        self.launcher = LiveAttackLauncher(engine=self.engine, sniffer=self.sniffer)
         self.enable_os_monitor = enable_os_monitor
         self.enable_background_sim = enable_background_sim
 
@@ -75,6 +94,7 @@ def create_app(
         finally:
             state.os_monitor.stop()
             state.simulator.stop_background()
+            state.sniffer.stop()
             state.storage.close()
 
     app = FastAPI(title="NetGuard IDS", version="1.0.0", lifespan=lifespan)
@@ -105,6 +125,9 @@ def create_app(
         data = state.storage.get_stats(window_minutes=window_minutes)
         data["os_monitor_running"] = state.os_monitor.is_running
         data["simulator_running"] = state.simulator.is_running
+        data["sniffer_running"] = state.sniffer.is_running
+        data["libpcap_available"] = has_libpcap()
+        data["ml_status"] = state.engine.anomaly.status()
         return data
 
     @app.get("/api/flows")
@@ -197,6 +220,108 @@ def create_app(
         else:
             state.os_monitor.stop()
         return {"os_monitor_running": state.os_monitor.is_running}
+
+    @app.get("/api/sniffer/interfaces")
+    async def sniffer_interfaces() -> dict[str, Any]:
+        return {
+            "libpcap_available": has_libpcap(),
+            "sniffer_running": state.sniffer.is_running,
+            "interfaces": LivePacketSniffer.list_interfaces(),
+        }
+
+    @app.post("/api/sniffer/toggle")
+    async def toggle_sniffer(body: ToggleRequest):
+        if body.enabled:
+            try:
+                state.sniffer.start(iface=body.iface)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            state.sniffer.stop()
+        return {"sniffer_running": state.sniffer.is_running}
+
+    @app.post("/api/pcap/replay")
+    async def replay_pcap(file: UploadFile = File(...)):
+        if not file.filename or not file.filename.lower().endswith((".pcap", ".pcapng", ".cap")):
+            raise HTTPException(status_code=400, detail="Please upload a .pcap, .pcapng, or .cap file")
+
+        suffix = Path(file.filename).suffix
+        tmp_path: Optional[Path] = None
+        try:
+            content = await file.read()
+            if not content:
+                raise HTTPException(status_code=400, detail="Uploaded PCAP file is empty")
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(content)
+                tmp_path = Path(tmp.name)
+            collector = PcapCollector(state.engine)
+            result = collector.replay_file(tmp_path)
+            return {"filename": file.filename, **result}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Failed to parse PCAP: {exc}") from exc
+        finally:
+            if tmp_path and tmp_path.exists():
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    @app.get("/api/ml/status")
+    async def ml_status() -> dict[str, Any]:
+        return state.engine.anomaly.status()
+
+    @app.post("/api/ml/train")
+    async def ml_train() -> dict[str, Any]:
+        flows = [
+            f for f in state.storage.list_flows(limit=500) if not f.flagged
+        ]
+        if len(flows) < 10:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Need at least 10 normal flows to train (currently {len(flows)}). Enable OS Monitor or Sim Traffic first.",
+            )
+        return state.engine.anomaly.train(flows)
+
+    @app.post("/api/logs/ingest")
+    async def ingest_logs(
+        source: str = Form(...),
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        src = source.strip().lower()
+        if src not in ("suricata", "zeek"):
+            raise HTTPException(status_code=400, detail="source must be 'suricata' or 'zeek'")
+        raw = (await file.read()).decode("utf-8", errors="replace")
+        ingester = LogIngester(state.engine)
+        if src == "suricata":
+            res = ingester.ingest_suricata_eve(raw)
+        else:
+            res = ingester.ingest_zeek_notice(raw)
+        return {"source": src, "filename": file.filename, **res}
+
+    @app.post("/api/benchmark")
+    async def benchmark_endpoint() -> dict[str, Any]:
+        return run_benchmark()
+
+    @app.get("/api/attacks/history")
+    async def attack_history() -> list[dict[str, Any]]:
+        return state.launcher.history()
+
+    @app.post("/api/attacks/launch")
+    async def launch_attack(body: AttackLaunchRequest) -> dict[str, Any]:
+        try:
+            return state.launcher.launch(
+                attack_type=body.attack_type,
+                target_ip=body.target_ip,
+                target_port=body.target_port,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.websocket("/ws/live")
     async def ws_live(websocket: WebSocket):

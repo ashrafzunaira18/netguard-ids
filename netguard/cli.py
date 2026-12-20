@@ -10,7 +10,9 @@ from pathlib import Path
 import uvicorn
 
 from netguard.api import create_app
-from netguard.collectors import OSConnectionMonitor, TrafficSimulator
+from netguard.benchmark import run_benchmark
+from netguard.collectors import LogIngester, OSConnectionMonitor, PcapCollector, TrafficSimulator
+from netguard.collectors.pcap_collector import generate_sample_pcap
 from netguard.collectors.simulator import SCENARIOS
 from netguard.engine import DetectionEngine
 from netguard.models import AlertEvent, FlowEvent
@@ -60,6 +62,43 @@ def cmd_monitor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ingest(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        print(f"Error: file not found: {path}")
+        return 1
+    content = path.read_text(encoding="utf-8", errors="replace")
+    storage = Storage(args.db)
+    engine = DetectionEngine(storage)
+    ingester = LogIngester(engine)
+    if args.source == "suricata":
+        res = ingester.ingest_suricata_eve(content)
+    else:
+        res = ingester.ingest_zeek_notice(content)
+    print(f"Ingested {res['alerts_ingested']} {args.source} alerts from {path}.")
+    storage.close()
+    return 0
+
+
+def cmd_benchmark(_args: argparse.Namespace) -> int:
+    report = run_benchmark()
+    print(
+        f"NetGuard IDS Benchmark ({report['total_flows']} flows)\n"
+        f"  Precision : {report['precision']:.4f}\n"
+        f"  Recall    : {report['recall']:.4f}\n"
+        f"  F1 Score  : {report['f1_score']:.4f}\n"
+        f"  FPR       : {report['false_positive_rate']:.4f}\n"
+        f"  Avg Lat   : {report['avg_flow_latency_ms']:.3f} ms/flow\n"
+    )
+    for sc in report["scenarios"]:
+        print(
+            f"  - {sc['scenario']:22s} | flows={sc['flows_sent']:3d} "
+            f"| alerts={sc['alerts_triggered']:2d} | ok={sc['detected']} "
+            f"| {sc['latency_ms']} ms"
+        )
+    return 0
+
+
 def cmd_simulate(args: argparse.Namespace) -> int:
     storage = Storage(args.db)
     engine = DetectionEngine(storage)
@@ -71,6 +110,43 @@ def cmd_simulate(args: argparse.Namespace) -> int:
         f"{result['flows_sent']} flows sent, {result['alerts_triggered']} alerts triggered."
     )
     storage.close()
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        print(f"Error: file not found: {path}")
+        return 1
+    content = path.read_text(encoding="utf-8", errors="replace")
+    storage = Storage(args.db)
+    engine = DetectionEngine(storage)
+    ingester = LogIngester(engine)
+    if args.source == "suricata":
+        res = ingester.ingest_suricata_eve(content)
+    else:
+        res = ingester.ingest_zeek_notice(content)
+    print(f"Ingested {res['alerts_ingested']} {args.source} alerts from {path}.")
+    storage.close()
+    return 0
+
+
+def cmd_benchmark(_args: argparse.Namespace) -> int:
+    report = run_benchmark()
+    print(
+        f"NetGuard IDS Benchmark ({report['total_flows']} flows)\n"
+        f"  Precision : {report['precision']:.4f}\n"
+        f"  Recall    : {report['recall']:.4f}\n"
+        f"  F1 Score  : {report['f1_score']:.4f}\n"
+        f"  FPR       : {report['false_positive_rate']:.4f}\n"
+        f"  Avg Lat   : {report['avg_flow_latency_ms']:.3f} ms/flow\n"
+    )
+    for sc in report["scenarios"]:
+        print(
+            f"  - {sc['scenario']:22s} | flows={sc['flows_sent']:3d} "
+            f"| alerts={sc['alerts_triggered']:2d} | ok={sc['detected']} "
+            f"| {sc['latency_ms']} ms"
+        )
     return 0
 
 
@@ -90,6 +166,101 @@ def cmd_alerts(args: argparse.Namespace) -> int:
                 f"{a.src_ip} -> {a.dst_ip}{port_s} | {a.summary}"
             )
     storage.close()
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        print(f"Error: file not found: {path}")
+        return 1
+    content = path.read_text(encoding="utf-8", errors="replace")
+    storage = Storage(args.db)
+    engine = DetectionEngine(storage)
+    ingester = LogIngester(engine)
+    if args.source == "suricata":
+        res = ingester.ingest_suricata_eve(content)
+    else:
+        res = ingester.ingest_zeek_notice(content)
+    print(f"Ingested {res['alerts_ingested']} {args.source} alerts from {path}.")
+    storage.close()
+    return 0
+
+
+def cmd_benchmark(_args: argparse.Namespace) -> int:
+    report = run_benchmark()
+    print(
+        f"NetGuard IDS Benchmark ({report['total_flows']} flows)\n"
+        f"  Precision : {report['precision']:.4f}\n"
+        f"  Recall    : {report['recall']:.4f}\n"
+        f"  F1 Score  : {report['f1_score']:.4f}\n"
+        f"  FPR       : {report['false_positive_rate']:.4f}\n"
+        f"  Avg Lat   : {report['avg_flow_latency_ms']:.3f} ms/flow\n"
+    )
+    for sc in report["scenarios"]:
+        print(
+            f"  - {sc['scenario']:22s} | flows={sc['flows_sent']:3d} "
+            f"| alerts={sc['alerts_triggered']:2d} | ok={sc['detected']} "
+            f"| {sc['latency_ms']} ms"
+        )
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    if args.generate_sample:
+        out = generate_sample_pcap(args.generate_sample)
+        print(f"Generated sample PCAP at: {out}")
+        return 0
+    if not args.file:
+        print("Error: provide --file <path.pcap> or --generate-sample <out.pcap>")
+        return 1
+    storage = Storage(args.db)
+    engine = DetectionEngine(storage)
+    engine.add_sync_listener(_print_flow)
+    collector = PcapCollector(engine)
+    result = collector.replay_file(args.file)
+    print(
+        f"\nReplayed '{args.file}': {result['packets_read']} packets read, "
+        f"{result['flows_processed']} flows processed, {result['alerts_triggered']} alerts triggered."
+    )
+    storage.close()
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        print(f"Error: file not found: {path}")
+        return 1
+    content = path.read_text(encoding="utf-8", errors="replace")
+    storage = Storage(args.db)
+    engine = DetectionEngine(storage)
+    ingester = LogIngester(engine)
+    if args.source == "suricata":
+        res = ingester.ingest_suricata_eve(content)
+    else:
+        res = ingester.ingest_zeek_notice(content)
+    print(f"Ingested {res['alerts_ingested']} {args.source} alerts from {path}.")
+    storage.close()
+    return 0
+
+
+def cmd_benchmark(_args: argparse.Namespace) -> int:
+    report = run_benchmark()
+    print(
+        f"NetGuard IDS Benchmark ({report['total_flows']} flows)\n"
+        f"  Precision : {report['precision']:.4f}\n"
+        f"  Recall    : {report['recall']:.4f}\n"
+        f"  F1 Score  : {report['f1_score']:.4f}\n"
+        f"  FPR       : {report['false_positive_rate']:.4f}\n"
+        f"  Avg Lat   : {report['avg_flow_latency_ms']:.3f} ms/flow\n"
+    )
+    for sc in report["scenarios"]:
+        print(
+            f"  - {sc['scenario']:22s} | flows={sc['flows_sent']:3d} "
+            f"| alerts={sc['alerts_triggered']:2d} | ok={sc['detected']} "
+            f"| {sc['latency_ms']} ms"
+        )
     return 0
 
 
@@ -126,6 +297,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_alt.add_argument("--severity", choices=["low", "medium", "high", "critical"])
     p_alt.add_argument("--status", choices=["open", "acknowledged", "resolved"])
     p_alt.set_defaults(func=cmd_alerts)
+
+    p_rep = sub.add_parser("replay", help="Replay a .pcap/.pcapng file through the IDS")
+    p_rep.add_argument("--file", help="Path to .pcap or .pcapng file")
+    p_rep.add_argument("--generate-sample", help="Generate a sample attack .pcap file at this path")
+    p_rep.set_defaults(func=cmd_replay)
+
+    p_ing = sub.add_parser("ingest", help="Ingest Suricata eve.json or Zeek notice.log")
+    p_ing.add_argument("--source", required=True, choices=["suricata", "zeek"])
+    p_ing.add_argument("--file", required=True, help="Path to eve.json or notice.log")
+    p_ing.set_defaults(func=cmd_ingest)
+
+    p_bench = sub.add_parser("benchmark", help="Run IDS Precision/Recall/F1/Latency benchmark")
+    p_bench.set_defaults(func=cmd_benchmark)
 
     return parser
 

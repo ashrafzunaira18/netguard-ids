@@ -37,6 +37,9 @@ class PortScanDetector:
     def inspect(self, flow: FlowEvent) -> list[AlertEvent]:
         if flow.dst_port == 0:
             return []
+        # Ignore TCP reply/teardown packets so server responses to ephemeral ports don't look like scans
+        if flow.state in ("SYN_ACK", "RST_ACK", "FIN_WAIT", "FIN", "RST"):
+            return []
 
         now = flow.timestamp.timestamp()
         alerts: list[AlertEvent] = []
