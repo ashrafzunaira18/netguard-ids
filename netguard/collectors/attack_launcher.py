@@ -99,7 +99,7 @@ class LiveAttackLauncher:
 
         if not self.sniffer.is_running and has_libpcap():
             self.sniffer.start()
-            time.sleep(0.4)
+            time.sleep(1.0)
 
         launch_id = f"atk_{uuid.uuid4().hex[:8]}"
         started_at = datetime.now(timezone.utc)
@@ -112,7 +112,7 @@ class LiveAttackLauncher:
                 packets_sent += 1
 
         elif attack_type == "traffic_flood":
-            for _ in range(80):
+            for _ in range(45):
                 _tcp_probe(resolved_ip, target_port, timeout=0.01)
                 packets_sent += 1
 

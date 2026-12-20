@@ -5,6 +5,8 @@ const state = {
   osMonitorRunning: false,
   snifferRunning: false,
   simRunning: false,
+  autoBlockEnabled: false,
+  blockedIps: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -50,9 +52,13 @@ async function refreshStats() {
   state.osMonitorRunning = data.os_monitor_running;
   state.snifferRunning = Boolean(data.sniffer_running);
   state.simRunning = data.simulator_running;
+  state.autoBlockEnabled = Boolean(data.auto_block);
+  state.blockedIps = data.blocked_ips || [];
   $("os-monitor-state").textContent = state.osMonitorRunning ? "ON" : "OFF";
   $("sniffer-state").textContent = state.snifferRunning ? "ON" : "OFF";
   $("sim-bg-state").textContent = state.simRunning ? "ON" : "OFF";
+  $("auto-block-state").textContent = state.autoBlockEnabled ? "ON" : "OFF";
+  renderBlockedIps();
 
   if (data.ml_status) {
     const mlPill = $("ml-status");
@@ -184,6 +190,7 @@ function renderAlerts() {
         <td>
           ${a.status === "open" ? `<button class="btn btn-sm" onclick="setAlertStatus('${a.id}', 'acknowledged')">Ack</button>` : ""}
           ${a.status !== "resolved" ? `<button class="btn btn-sm btn-primary" onclick="setAlertStatus('${a.id}', 'resolved')">Resolve</button>` : ""}
+          ${a.status !== "resolved" ? `<button class="btn btn-sm btn-danger" onclick="blockAlertSource('${a.id}')">Block IP</button>` : ""}
         </td>
       </tr>`;
     })
@@ -196,6 +203,37 @@ window.setAlertStatus = async (id, status) => {
     body: JSON.stringify({ status }),
   });
   await Promise.all([refreshAlerts(), refreshStats()]);
+};
+
+function renderBlockedIps() {
+  const bar = $("blocked-ips-bar");
+  if (!bar) return;
+  if (!state.blockedIps.length) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+    return;
+  }
+  bar.style.display = "flex";
+  bar.innerHTML =
+    `<span class="panel-hint"><strong>Active Blocked IPs:</strong></span>` +
+    state.blockedIps
+      .map(
+        (b) =>
+          `<span class="tag tag-critical" title="${escapeHtml(b.firewall_note || "")}">${escapeHtml(b.ip)} ${b.firewall_applied ? "(iptables)" : "(rule)"} <button class="btn btn-sm" style="margin-left:6px;padding:1px 6px;" onclick="unblockIp('${escapeHtml(b.ip)}')">Unblock</button></span>`
+      )
+      .join("");
+}
+
+window.blockAlertSource = async (id) => {
+  const res = await api(`/api/alerts/${id}/block`, { method: "POST" });
+  $("sim-feedback").textContent = `Blocked ${res.ip} (${res.firewall_note}) and resolved alert.`;
+  await Promise.all([refreshAlerts(), refreshRules(), refreshStats()]);
+};
+
+window.unblockIp = async (ip) => {
+  await api(`/api/mitigation/blocked/${encodeURIComponent(ip)}`, { method: "DELETE" });
+  $("sim-feedback").textContent = `Unblocked ${ip}.`;
+  await Promise.all([refreshRules(), refreshStats()]);
 };
 
 async function refreshRules() {
@@ -296,6 +334,14 @@ function setupEvents() {
     await api("/api/simulator/toggle", {
       method: "POST",
       body: JSON.stringify({ enabled: !state.simRunning }),
+    });
+    await refreshStats();
+  });
+
+  $("btn-auto-block").addEventListener("click", async () => {
+    await api("/api/mitigation/auto-block", {
+      method: "POST",
+      body: JSON.stringify({ enabled: !state.autoBlockEnabled }),
     });
     await refreshStats();
   });

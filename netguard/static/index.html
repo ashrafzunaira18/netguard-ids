@@ -30,6 +30,9 @@
       <button id="btn-sim-bg" class="btn btn-toggle" title="Toggle Background Traffic Simulator">
         Sim Traffic: <span id="sim-bg-state">...</span>
       </button>
+      <button id="btn-auto-block" class="btn btn-toggle" title="Auto-block High/Critical attacker IPs">
+        Auto-Block: <span id="auto-block-state">OFF</span>
+      </button>
     </div>
   </header>
 
@@ -169,6 +172,7 @@
           </select>
           <button id="btn-refresh-alerts" class="btn btn-secondary">Refresh</button>
         </div>
+        <div id="blocked-ips-bar" class="filters" style="margin-bottom: 10px; display: none; align-items: center; gap: 8px; flex-wrap: wrap;"></div>
         <div class="table-wrap">
           <table>
             <thead>

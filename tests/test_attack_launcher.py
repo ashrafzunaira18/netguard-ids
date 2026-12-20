@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from netguard.api import create_app
 from netguard.collectors.pcap_collector import has_libpcap
+from netguard.models import DetectorConfig
 
 
 class _QuietHandler(socketserver.BaseRequestHandler):
@@ -43,7 +44,11 @@ def test_live_attack_launcher_captures_real_packets_and_detects_all_scenarios(tm
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
 
-    app = create_app(db_path=tmp_path / "live_atk.db", enable_os_monitor=False)
+    app = create_app(
+        db_path=tmp_path / "live_atk.db",
+        enable_os_monitor=False,
+        config=DetectorConfig(alert_cooldown_sec=0.0),
+    )
     try:
         with TestClient(app) as client:
             for attack_type, port in [

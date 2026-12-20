@@ -25,6 +25,7 @@ from netguard.collectors import (
 from netguard.collectors.pcap_collector import has_libpcap
 from netguard.collectors.simulator import SCENARIOS
 from netguard.engine import DetectionEngine
+from netguard.mitigation import IPBlocker
 from netguard.models import (
     AlertStatusUpdate,
     DetectorConfig,
@@ -66,6 +67,8 @@ class AppState:
         self.simulator = TrafficSimulator(engine=self.engine, interval=1.5)
         self.sniffer = LivePacketSniffer(engine=self.engine)
         self.launcher = LiveAttackLauncher(engine=self.engine, sniffer=self.sniffer)
+        self.blocker = IPBlocker(storage=self.storage)
+        self.engine.add_sync_listener(self.blocker.on_engine_events)
         self.enable_os_monitor = enable_os_monitor
         self.enable_background_sim = enable_background_sim
 
@@ -128,6 +131,8 @@ def create_app(
         data["sniffer_running"] = state.sniffer.is_running
         data["libpcap_available"] = has_libpcap()
         data["ml_status"] = state.engine.anomaly.status()
+        data["auto_block"] = state.blocker.auto_block
+        data["blocked_ips"] = state.blocker.list_blocked()
         return data
 
     @app.get("/api/flows")
@@ -170,6 +175,38 @@ def create_app(
         if not updated:
             raise HTTPException(status_code=404, detail="Alert not found")
         return updated.model_dump(mode="json")
+
+    @app.post("/api/alerts/{alert_id}/block")
+    async def block_alert_source(alert_id: str):
+        alerts = state.storage.list_alerts(limit=1000)
+        target = next((a for a in alerts if a.id == alert_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        try:
+            result = state.blocker.block_ip(
+                target.src_ip,
+                reason=f"Blocked from alert {target.id} ({target.detector.value})",
+                alert_id=target.id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return result
+
+    @app.get("/api/mitigation/blocked")
+    async def list_blocked_ips() -> list[dict[str, Any]]:
+        return state.blocker.list_blocked()
+
+    @app.delete("/api/mitigation/blocked/{ip}")
+    async def unblock_ip(ip: str) -> dict[str, Any]:
+        try:
+            return state.blocker.unblock_ip(ip)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/mitigation/auto-block")
+    async def toggle_auto_block(body: ToggleRequest) -> dict[str, Any]:
+        enabled = state.blocker.set_auto_block(body.enabled)
+        return {"auto_block": enabled}
 
     @app.get("/api/rules")
     async def list_rules():
