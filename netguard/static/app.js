@@ -189,7 +189,6 @@ function renderAlerts() {
         <td><span class="tag tag-${a.status}">${escapeHtml(a.status)}</span></td>
         <td>
           ${a.status === "open" ? `<button class="btn btn-sm" onclick="setAlertStatus('${a.id}', 'acknowledged')">Ack</button>` : ""}
-          ${a.status !== "resolved" ? `<button class="btn btn-sm btn-primary" onclick="setAlertStatus('${a.id}', 'resolved')">Resolve</button>` : ""}
           ${a.status !== "resolved" ? `<button class="btn btn-sm btn-danger" onclick="blockAlertSource('${a.id}')">Block IP</button>` : ""}
         </td>
       </tr>`;
